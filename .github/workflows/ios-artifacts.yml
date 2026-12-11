@@ -1,0 +1,92 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# Builds only the pieces that need Xcode/iOS SDK and keeps them as an artifact, so a Linux
+# host can finish scripts/build-apk.sh without a Mac: build-apk.sh packs whatever is present
+# under build/ and only warns about what is missing. This is the small counterpart of apk.yml,
+# which builds and packages the whole app on the same runner.
+name: iOS artifacts
+
+on:
+  push:
+    branches: [ci/ios-artifacts]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-artifacts-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 90
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Toolchains
+        run: |
+          xcrun --sdk iphoneos --show-sdk-version
+          xcrun --sdk macosx --show-sdk-version
+          clang --version | head -1
+
+      # The Metal bundle is compiled from reims-vgpu's working copy, not from Rust: only the
+      # pinned sources and this tree's gpu/bundle matter for its result.
+      - uses: actions/cache@v6
+        with:
+          path: |
+            work/src/reims-vgpu
+            work/src/metal2vulkan
+          key: ios-src-${{ hashFiles('gpu/sources.lock', 'gpu/patches/**') }}
+          restore-keys: ios-src-
+
+      - uses: actions/cache@v6
+        id: bundle
+        with:
+          path: build/gpu/bundle/reims-graphics.bundle
+          key: ios-bundle-${{ hashFiles('gpu/sources.lock', 'gpu/patches/**', 'gpu/bundle/**', 'gpu/env.sh', 'scripts/build-gpu.sh', '.github/workflows/ios-artifacts.yml') }}
+
+      - name: GPU sources (for the Metal bundle)
+        run: scripts/gpu-sources.sh reims-vgpu metal2vulkan
+
+      - name: iOS daemons and drivers
+        run: |
+          scripts/build-audio.sh
+          scripts/build-dns.sh
+          scripts/build-installer.sh
+          scripts/build-camera.sh
+
+      - name: Guest and ABI tests
+        run: scripts/build-guest.sh
+
+      - name: Metal bundle
+        if: steps.bundle.outputs.cache-hit != 'true'
+        run: scripts/build-gpu.sh bundle
+
+      - name: Check every part is there
+        run: |
+          test -f build/guest-audio/iDroidAudio.driver/iDroidAudio
+          test -f build/guest-dns/idroid-dns
+          test -f build/guest-installer/idroid-installd
+          test -f build/camera/ISP.mediacapture
+          test -d build/guest
+          test -d build/abi/xnu
+          test -d build/gpu/bundle/reims-graphics.bundle
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ios-artifacts
+          path: |
+            build/guest-audio/
+            build/guest-dns/
+            build/guest-installer/
+            build/camera/
+            build/guest/
+            build/abi/
+            build/gpu/bundle/reims-graphics.bundle/
+          if-no-files-found: error
