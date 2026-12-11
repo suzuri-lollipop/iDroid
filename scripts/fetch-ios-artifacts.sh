@@ -21,10 +21,12 @@ TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 echo "fetch-ios-artifacts.sh: downloading run $RUN from $REPO"
 gh run download "$RUN" -R "$REPO" -n ios-artifacts -D "$TMP"
-[ -d "$TMP/ios-artifacts" ] || { echo "fetch-ios-artifacts.sh: no ios-artifacts in run $RUN" >&2; exit 1; }
+# All uploaded paths share build/ as their least common ancestor, so gh unpacks the
+# artifact's contents (guest-audio/, gpu/, ...) directly into $TMP.
+[ -d "$TMP/guest-audio" ] || { echo "fetch-ios-artifacts.sh: unexpected artifact layout in run $RUN" >&2; exit 1; }
 
 mkdir -p build
-cp -R "$TMP/ios-artifacts"/. build/
+cp -R "$TMP"/. build/
 
 echo "=== installed into build/ ==="
 for f in \
